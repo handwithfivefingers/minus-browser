@@ -2,7 +2,7 @@ import { Suspense, lazy, useEffect, useLayoutEffect } from 'react'
 import { ErrorBoundary } from 'react-error-boundary'
 import { Outlet, useNavigate, useParams } from 'react-router'
 
-import { IPC_INVOKE_CHANNEL, IPC_RENDERER_EVENT } from '~/shared/constants/ipc'
+import { IPC_EMIT_CHANNEL, IPC_INVOKE_CHANNEL, IPC_RENDERER_EVENT } from '~/shared/constants/ipc'
 import { useWebNotificationStore } from '~/shared/store/useNotificationStore'
 import { IUserInterface, MediaTabEntry } from '~/shared/types'
 
@@ -114,6 +114,13 @@ const Layout = () => {
       }),
     ]
     return () => unsubs.forEach((off) => off())
+  }, [])
+
+  useEffect(() => {
+    // Tell the main process that our GET_TABS / OPEN_TAB_BY_ID listeners are
+    // registered, so queued deep links (external app / startup argv) can be
+    // opened as tabs without the event being lost.
+    window.api.EMIT(IPC_EMIT_CHANNEL.RENDERER_READY)
   }, [])
 
   return (

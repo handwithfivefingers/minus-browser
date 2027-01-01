@@ -1,7 +1,9 @@
 import { BrowserWindow } from 'electron'
 
+import { openExternalProtocol } from '~/main/core/services/externalProtocol'
 import { ITab } from '~/shared/types'
 import { isSafeUrl } from '~/shared/utils'
+import { isExternalProtocolUrl } from '~/shared/utils/externalProtocol'
 
 export interface WindowOpenRequest {
   url: string
@@ -58,6 +60,12 @@ export class TabPermission {
     if (!webContents) return
     webContents.setWindowOpenHandler(({ url, frameName, disposition, features }) => {
       try {
+        // Hand custom protocol URLs (e.g. `anc://...`) to the OS so the
+        // registered third-party app is triggered.
+        if (isExternalProtocolUrl(url)) {
+          openExternalProtocol(url)
+          return { action: 'deny' }
+        }
         // Blank windows are how OAuth providers bootstrap their sign-in popups
         // (open about:blank, then navigate to the authorize URL). Allow those
         // like any other popup instead of making window.open() return null.

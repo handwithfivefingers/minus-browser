@@ -5,9 +5,11 @@ import log from 'electron-log'
 import started from 'electron-squirrel-startup'
 
 import { findbarService } from '../features/findbar/service'
+import { extractLaunchUrls } from '../shared/utils/deepLink'
 
 import { CommandController } from './core/controller/commandController'
 import { ViewController } from './core/controller/viewController'
+import { installExternalProtocolHandlers } from './core/services/externalProtocol'
 import { menuApplication } from './core/services/menu'
 import { browserSession, sessionInitPromise } from './core/services/session'
 import {
@@ -39,6 +41,14 @@ if (process.platform === 'win32') {
 
 Menu.setApplicationMenu(null)
 
+// Tabs, OAuth popups and any other webContents in the app: hand custom
+// protocol navigations (e.g. `anc://callback`) to the OS so the registered
+// third-party application is triggered instead of failing with
+// ERR_UNKNOWN_URL_SCHEME.
+app.on('web-contents-created', (_event, contents) => {
+  installExternalProtocolHandlers(contents)
+})
+
 if (process.env.NODE_ENV !== 'development') {
   if (process.defaultApp) {
     if (process.argv.length >= 2) {
@@ -55,6 +65,44 @@ let browser: BrowserWindow | null = null
 let viewController: ViewController | null = null
 let didRunBeforeQuit = false
 let persistPromise: Promise<void> | null = null
+
+// Links handed to MinusBrowser by the OS / other apps. They are queued until
+// the window, TabController and renderer are all ready, otherwise a startup
+// URL would race TabController.initialize() and be dropped (Windows launch).
+const pendingDeepLinkUrls: string[] = []
+let appWindowReadyResolve: (() => void) | null = null
+const appWindowReadyPromise = new Promise<void>((resolve) => {
+  appWindowReadyResolve = resolve
+})
+let deepLinkDrainInFlight: Promise<void> | null = null
+
+function queueDeepLinkUrls(urls: string[]) {
+  if (!urls.length) return
+  log.info(`[DeepLink] queued ${urls.length} URL(s): ${urls.map((u) => u.split('?')[0]).join(', ')}`)
+  pendingDeepLinkUrls.push(...urls)
+  void drainDeepLinkUrls()
+}
+
+function drainDeepLinkUrls(): Promise<void> {
+  if (deepLinkDrainInFlight) return deepLinkDrainInFlight
+  deepLinkDrainInFlight = (async () => {
+    try {
+      await appWindowReadyPromise
+      while (pendingDeepLinkUrls.length > 0) {
+        const url = pendingDeepLinkUrls.shift()!
+        if (!viewController) continue
+        try {
+          await viewController.openUrlInNewTab(url)
+        } catch (error) {
+          log.error('Failed to open deep link:', url, error)
+        }
+      }
+    } finally {
+      deepLinkDrainInFlight = null
+    }
+  })()
+  return deepLinkDrainInFlight
+}
 if (process.env.NODE_ENV !== 'development') {
   const gotTheLock = app.requestSingleInstanceLock()
   if (!gotTheLock) {
@@ -160,17 +208,15 @@ app.on('render-process-gone', () => app.quit())
 
 // Đối với Windows và Linux (Nhận url thông qua tham số argv)
 
-app.on('second-instance', (event, commandLine) => {
+app.on('second-instance', (_event, commandLine) => {
   if (browser) {
     if (browser.isMinimized()) browser.restore()
+    if (!browser.isVisible()) browser.show()
     browser.focus()
   }
-  // Tìm URL trong mảng tham số hệ điều hành truyền vào
-  const url = commandLine.pop()
-  if (url && (url.startsWith('http://') || url.startsWith('https://'))) {
-    // mainWindow.loadURL(url); // Mở link đó lên trình duyệt của bạn
-    viewController?.createTab({ url })
-  }
+  // Windows passes the URL as one of the argv entries; Chromium may also add
+  // flags, so scan every argument instead of assuming `pop()` is the URL.
+  queueDeepLinkUrls(extractLaunchUrls(commandLine))
 })
 
 app.whenReady().then(async () => {
@@ -187,19 +233,13 @@ app.whenReady().then(async () => {
   // Let media run in background; don't block window show on it
   mediaPromise.catch((err) => console.error('mediaPromise error', err))
   await createWindow()
-  const url = process.argv.pop()
-  if (url && (url.startsWith('http://') || url.startsWith('https://'))) {
-    viewController?.createTab({ url })
-  }
+  appWindowReadyResolve?.()
+  queueDeepLinkUrls(extractLaunchUrls(process.argv))
   if (menuApplication?.menu) Menu.setApplicationMenu(menuApplication?.menu)
 })
 
 // Đối với macOS (Nhận url thông qua sự kiện open-url)
 app.on('open-url', (event, url) => {
   event.preventDefault()
-  if (browser && viewController) {
-    viewController?.createTab({ url })
-  } else {
-    app.whenReady().then(() => viewController?.createTab({ url }))
-  }
+  queueDeepLinkUrls(extractLaunchUrls([url]))
 })

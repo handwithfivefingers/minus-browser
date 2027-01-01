@@ -35,6 +35,7 @@ import { historyController, HistoryRoute } from '~/main/core/controller/history'
 import { TodoRoute } from '~/main/core/controller/todo'
 import { IHandleResizeView, IPC, ITab } from '~/main/core/interfaces'
 import { ErrorServices } from '~/main/core/services/error.services'
+import { isExternalProtocolUrl, openExternalProtocol } from '~/main/core/services/externalProtocol'
 import { browserSession } from '~/main/core/services/session'
 import { appDb, eventStore } from '~/main/core/stores'
 import { permissionStore } from '~/main/core/stores/permission.store'
@@ -64,6 +65,10 @@ export class ViewController {
   private listenerHandlers: Record<string, (data?: any) => void> | undefined
   private initPromise: Promise<void>
   private notificationService = new NotificationService()
+  private rendererReady = false
+  private rendererReadyResolve!: () => void
+  private readonly rendererReadyPromise: Promise<void>
+  private pendingOpenTabIds: string[] = []
 
   constructor(window: BrowserWindow) {
     this.tabController = new TabController((payload) => this.onInvoke(payload))
@@ -73,6 +78,9 @@ export class ViewController {
     })
     mediaListController.setMainWindow(window)
     this.window = window
+    this.rendererReadyPromise = new Promise<void>((resolve) => {
+      this.rendererReadyResolve = resolve
+    })
     this.initPromise = this.init()
   }
 
@@ -80,7 +88,7 @@ export class ViewController {
     return this.initPromise
   }
 
-  private async initializeHandlers() {
+  private initializeHandlers() {
     try {
       this.invokeHandlers = {
         [IPC_INVOKE_CHANNEL.GET_TABS]: () => this.getTabs(),
@@ -277,10 +285,45 @@ export class ViewController {
           nativeTheme.themeSource = data.mode === 'auto' ? 'system' : (data.mode as 'light' | 'dark')
           subWindowService.send(IPC_EMIT_CHANNEL.THEME_MODE_CHANGED, data)
         },
+        [IPC_EMIT_CHANNEL.RENDERER_READY]: () => this.onRendererReady(),
       }
     } catch (err) {
       console.error('initializeHandlers Error')
     }
+  }
+
+  private onRendererReady() {
+    if (this.rendererReady) return
+    this.rendererReady = true
+    this.rendererReadyResolve()
+    this.window.webContents.send('GET_TABS', this.getTabs() || [])
+    this.flushPendingOpenTabs()
+  }
+
+  private flushPendingOpenTabs() {
+    if (!this.rendererReady) return
+    const ids = this.pendingOpenTabIds.splice(0)
+    for (const id of ids) {
+      this.forwardRendererEvent('OPEN_TAB_BY_ID', { id })
+    }
+  }
+
+  async waitForRendererReady(timeoutMs = 5000): Promise<void> {
+    if (this.rendererReady) return
+    await Promise.race([
+      this.rendererReadyPromise,
+      new Promise<void>((resolve) => {
+        setTimeout(resolve, timeoutMs)
+      }),
+    ])
+  }
+
+  /** Opens a deep link (external app / OS argv) in a new active tab. */
+  async openUrlInNewTab(url: string) {
+    if (!isSafeUrl(url)) return undefined
+    await this.ready()
+    await this.waitForRendererReady()
+    return this.createTab({ url })
   }
 
   bindingHandlersController = (args: Record<string, (viewController: ViewController, data?: any) => Promise<any>>) => {
@@ -315,6 +358,12 @@ export class ViewController {
 
   async init() {
     try {
+      // Register IPC handlers synchronously before any await so early renderer
+      // calls (GET_TABS, GET_USER_INTERFACE, RENDERER_READY) are not lost while
+      // the DB/history/adblocker finish initializing.
+      this.initializeHandlers()
+      ipcMain.handle('invoke', (event, args: IPC) => this.onInvoke(args, event))
+      ipcMain.on('send', (event, args: IPC) => this.onListener(args, event))
       downloadController.init()
       downloadController.setMainWindow(this.window)
       downloadPopup.init(this.window)
@@ -324,7 +373,6 @@ export class ViewController {
         })
       })
       await Promise.all([
-        this.initializeHandlers(),
         this.tabController?.initialize(),
         historyController.initialize(),
         tabGroupController.initialize(),
@@ -334,8 +382,6 @@ export class ViewController {
       tabGroupController.onChanged = () => this.syncTabsToWindows()
       this.window.on('focus', () => this.focusActiveTab())
       this.setupNavigationGestures()
-      ipcMain.handle('invoke', (event, args: IPC) => this.onInvoke(args, event))
-      ipcMain.on('send', (event, args: IPC) => this.onListener(args, event))
 
       await this.loadUserInterface()
       this.tabController?.setUserInterface(this.userInterface!)
@@ -395,6 +441,7 @@ export class ViewController {
           console.log('subWindowService warmup error')
         })
       )
+      this.syncTabsToWindows()
     }
   }
 
@@ -471,7 +518,11 @@ export class ViewController {
         adblocker.watch(tabInstance.webContents)
         this.wirePopupHandler(tabInstance)
       }
-      this.forwardRendererEvent('OPEN_TAB_BY_ID', { id: newTab.id })
+      if (this.rendererReady) {
+        this.forwardRendererEvent('OPEN_TAB_BY_ID', { id: newTab.id })
+      } else {
+        this.pendingOpenTabIds.push(newTab.id)
+      }
     }
     return newTab
   }
@@ -1283,6 +1334,34 @@ export class ViewController {
   /** Route window.open requests through the popup-blocker policy. */
   private wirePopupHandler(tab: Tab) {
     tab.onWindowOpen = (request) => this.handleWindowOpen(tab, request)
+    // Popups (OAuth2/OIDC sign-in windows, etc.) also need safe window.open
+    // handling so a nested popup shares the logged-in browser session and an
+    // external protocol callback (e.g. anc://...) reaches the OS.
+    tab.webContents.on('did-create-window', (createdWindow) => {
+      const wc = createdWindow?.webContents
+      if (!wc) return
+      try {
+        if (app.userAgentFallback) wc.setUserAgent(app.userAgentFallback)
+      } catch {
+        // ignore
+      }
+      this.setupPopupWindow(wc)
+    })
+  }
+
+  private setupPopupWindow(wc: Electron.WebContents) {
+    try {
+      wc.setWindowOpenHandler(({ url }) => {
+        if (isExternalProtocolUrl(url)) {
+          openExternalProtocol(url)
+          return { action: 'deny' }
+        }
+        if (!isSafeUrl(url) && !isBlankPopup(url)) return { action: 'deny' }
+        return { action: 'allow', overrideBrowserWindowOptions: this.popupWindowOptions }
+      })
+    } catch (error) {
+      log.error('Failed to configure popup window:', error)
+    }
   }
 
   /**
@@ -1314,6 +1393,11 @@ export class ViewController {
    *  flow, mirroring Chrome behavior. */
   private handleWindowOpen(tab: Tab, request: WindowOpenRequest): WindowOpenResolution {
     if (!tab || !request?.url) return { action: 'deny' }
+    // Third-party app callbacks such as `anc://...` must be handed to the OS.
+    if (isExternalProtocolUrl(request.url)) {
+      openExternalProtocol(request.url)
+      return { action: 'deny' }
+    }
     // OAuth providers bootstrap popups with about:blank — allow those too.
     if (!isSafeUrl(request.url) && !isBlankPopup(request.url)) return { action: 'deny' }
 
@@ -1394,7 +1478,7 @@ export class ViewController {
     })
 
     return subWindowService
-      .openWithResult('/popup', { origin: openerOrigin, url })
+      .openWithResult('/popup', { origin: openerOrigin, url }, 30000, { focus: false })
       .then((result: { decision?: 'allow' | 'block'; remember?: boolean } | null) => {
         const decision = result?.decision === 'allow' ? 'allow' : 'block'
         if (result?.remember) {

@@ -1,27 +1,34 @@
-import { execSync } from 'node:child_process'
+import { execFileSync } from 'node:child_process'
 
 const APP_NAME = 'MinusBrowser'
 const APP_ID = 'MinusBrowser'
 
+function reg(args: string[]): void {
+  // Use execFileSync so paths/values containing spaces or quotes are passed
+  // directly to REG without cmd.exe mangling them (critical for
+  // `"C:\Program Files\...\MinusBrowser.exe" "%1"`).
+  execFileSync('REG', args, { stdio: 'pipe' })
+}
+
 function regCreateKey(key: string): void {
-  execSync(`REG ADD "${key}" /F`, { stdio: 'pipe' })
+  reg(['ADD', key, '/F'])
 }
 
 function regSetString(key: string, valueName: string, data: string): void {
-  execSync(`REG ADD "${key}" /V "${valueName}" /D "${data}" /T REG_SZ /F`, { stdio: 'pipe' })
+  reg(['ADD', key, '/V', valueName, '/D', data, '/T', 'REG_SZ', '/F'])
 }
 
 function regSetDefault(key: string, data: string): void {
-  execSync(`REG ADD "${key}" /VE /D "${data}" /T REG_SZ /F`, { stdio: 'pipe' })
+  reg(['ADD', key, '/VE', '/D', data, '/T', 'REG_SZ', '/F'])
 }
 
 function regSetDword(key: string, valueName: string, data: number): void {
-  execSync(`REG ADD "${key}" /V "${valueName}" /D "${data}" /T REG_DWORD /F`, { stdio: 'pipe' })
+  reg(['ADD', key, '/V', valueName, '/D', String(data), '/T', 'REG_DWORD', '/F'])
 }
 
 function regDeleteKey(key: string): void {
   try {
-    execSync(`REG DELETE "${key}" /F`, { stdio: 'pipe' })
+    execFileSync('REG', ['DELETE', key, '/F'], { stdio: 'pipe' })
   } catch {
     // key may not exist
   }
@@ -62,7 +69,7 @@ export function registerAsWindowsBrowser(): void {
     regSetString(`HKCU\\Software\\Classes\\${APP_ID}\\Application`, 'ApplicationName', APP_NAME)
     regSetString(`HKCU\\Software\\Classes\\${APP_ID}\\Application`, 'AppUserModelId', APP_ID)
 
-    regSetString(`HKCU\\Software\\Classes\\${APP_ID}\\DefaultIcon`, 'default', `${installPath},0`)
+    regSetDefault(`HKCU\\Software\\Classes\\${APP_ID}\\DefaultIcon`, `${installPath},0`)
 
     regSetDefault(`HKCU\\Software\\Classes\\${APP_ID}\\shell\\open\\command`, `"${installPath}" "%1"`)
 
@@ -85,6 +92,17 @@ export function registerAsWindowsBrowser(): void {
       'StartMenuInternet',
       APP_ID
     )
+    regSetString(`HKCU\\Software\\Clients\\StartMenuInternet\\${APP_ID}\\Capabilities`, 'ApplicationName', APP_NAME)
+    regSetString(
+      `HKCU\\Software\\Clients\\StartMenuInternet\\${APP_ID}\\Capabilities`,
+      'ApplicationDescription',
+      'Minus Browser'
+    )
+    regSetString(
+      `HKCU\\Software\\Clients\\StartMenuInternet\\${APP_ID}\\Capabilities`,
+      'ApplicationIcon',
+      `${installPath},0`
+    )
 
     regSetString(`HKCU\\Software\\Clients\\StartMenuInternet\\${APP_ID}\\Capabilities\\URLAssociations`, 'http', APP_ID)
     regSetString(
@@ -93,11 +111,11 @@ export function registerAsWindowsBrowser(): void {
       APP_ID
     )
 
-    regSetString(`HKCU\\Software\\Clients\\StartMenuInternet\\${APP_ID}\\DefaultIcon`, 'default', `${installPath},0`)
+    regSetDefault(`HKCU\\Software\\Clients\\StartMenuInternet\\${APP_ID}\\DefaultIcon`, `${installPath},0`)
 
     regSetDword(`HKCU\\Software\\Clients\\StartMenuInternet\\${APP_ID}\\InstallInfo`, 'IconsVisible', 1)
 
-    regSetDefault(`HKCU\\Software\\Clients\\StartMenuInternet\\${APP_ID}\\shell\\open\\command`, installPath)
+    regSetDefault(`HKCU\\Software\\Clients\\StartMenuInternet\\${APP_ID}\\shell\\open\\command`, `"${installPath}"`)
   } catch (error) {
     console.error('Failed to register as Windows browser:', error)
   }
@@ -131,17 +149,23 @@ export function unregisterAsWindowsBrowser(): void {
     regDeleteKey(`HKCU\\Software\\Clients\\StartMenuInternet\\${APP_ID}`)
     regDeleteKey(`HKCU\\Software\\Classes\\${APP_ID}`)
     try {
-      execSync(`REG DELETE "HKCU\\Software\\Classes\\.htm\\OpenWithProgIds" /V "${APP_ID}" /F`, { stdio: 'pipe' })
+      execFileSync('REG', ['DELETE', `HKCU\\Software\\Classes\\.htm\\OpenWithProgIds`, '/V', APP_ID, '/F'], {
+        stdio: 'pipe',
+      })
     } catch {
       // value may not exist
     }
     try {
-      execSync(`REG DELETE "HKCU\\Software\\Classes\\.html\\OpenWithProgIds" /V "${APP_ID}" /F`, { stdio: 'pipe' })
+      execFileSync('REG', ['DELETE', `HKCU\\Software\\Classes\\.html\\OpenWithProgIds`, '/V', APP_ID, '/F'], {
+        stdio: 'pipe',
+      })
     } catch {
       // value may not exist
     }
     try {
-      execSync(`REG DELETE "HKCU\\Software\\RegisteredApplications" /V "${APP_ID}" /F`, { stdio: 'pipe' })
+      execFileSync('REG', ['DELETE', `HKCU\\Software\\RegisteredApplications`, '/V', APP_ID, '/F'], {
+        stdio: 'pipe',
+      })
     } catch {
       // value may not exist
     }

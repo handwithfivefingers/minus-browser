@@ -144,7 +144,7 @@ export class SubWindowService {
     }
   }
 
-  async open(route: string, payload?: any): Promise<any> {
+  async open(route: string, payload?: any, options?: { focus?: boolean }): Promise<any> {
     if (!this.mainWindow) return
     await this.warmup()
     if (!this.view) return
@@ -178,7 +178,11 @@ export class SubWindowService {
     // attached and toggling setVisible() avoids that code path entirely.
     this.mainWindow.contentView.addChildView(this.view)
     this.view.setVisible(true)
-    this.view.webContents.focus()
+    // OAuth popup prompts open in the background so the auth popup window keeps
+    // focus while the user is still interacting with it.
+    if (options?.focus !== false) {
+      this.view.webContents.focus()
+    }
     this.isOpen = true
     this.lastOpenTime = Date.now()
     this.onDidOpen?.()
@@ -194,9 +198,9 @@ export class SubWindowService {
     return true
   }
 
-  async openWithResult(route: string, payload?: any, timeoutMs = 30000): Promise<any> {
+  async openWithResult(route: string, payload?: any, timeoutMs = 30000, options?: { focus?: boolean }): Promise<any> {
     const requestId = `sub-${route}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
-    await this.open(route, { requestId, ...payload })
+    await this.open(route, { requestId, ...payload }, options)
 
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {

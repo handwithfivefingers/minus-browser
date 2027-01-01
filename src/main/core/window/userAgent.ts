@@ -1,6 +1,7 @@
 import { app, session } from 'electron'
 
 let hasCustomUserAgent = false
+const configuredSessions = new WeakSet<Electron.Session>()
 
 function getChromeVersion(): string {
   return process.versions.chrome || '150.0.0.0'
@@ -18,8 +19,30 @@ function normalizeChromeVersion(ua: string): string {
     .split('.')
     .map((v, idx) => (idx === 0 ? v : '0'))
     .join('.')
-  if (ua.includes(chromeVersion)) return ua.replace(chromeVersion, normalized)
-  return ua.replace(/Chrome\/\d+\.\d+\.\d+\.\d+/g, `Chrome/${normalized}`)
+  if (ua.includes(chromeVersion)) {
+    return ua.replace(chromeVersion, normalized)
+  }
+  return ua.replace(/Chrome\/\d+(?:\.\d+){1,3}/g, `Chrome/${normalized}`)
+}
+
+/** Removes Electron/app branding from a UA and normalizes the Chrome version. */
+export function sanitizeUserAgent(ua: string): string {
+  return normalizeChromeVersion(
+    (ua || '')
+      .replace(/\s*(?:MinusBrowser|minusbrowser|Electron)\/[\w.-]+/gi, '')
+      .replace(/\s+/g, ' ')
+      .trim()
+  )
+}
+
+/** Reduced Client Hints brand list matching a stock Google Chrome build. */
+export function getClientHintBrands(major = getChromiumMajor()): string {
+  return `"Chromium";v="${major}", "Google Chrome";v="${major}", "Not_A Brand";v="24"`
+}
+
+/** Full-version Client Hints list matching a stock Google Chrome build. */
+export function getClientHintFullVersionList(fullVersion = getChromeVersion()): string {
+  return `"Chromium";v="${fullVersion}", "Google Chrome";v="${fullVersion}", "Not_A Brand";v="24.0.0.0"`
 }
 
 function getFirefoxUA(): string {
@@ -43,54 +66,85 @@ function getFirefoxUA(): string {
   return rootUA.replace(/FXVERSION/g, String(fxVersion))
 }
 
-function applyClientHints(headers: Record<string, string>): void {
-  // Mirror Min's UASwitcher but use correct Chrome 3-brand format (Chromium + Google Chrome + Not.A/Brand)
-  // Kasada (x-kpsdk) validates Sec-CH-UA consistency; Min's 2-brand header is tolerated but 3-brand is more Chrome-accurate
-  const chromiumMajor = getChromiumMajor()
-  headers['SEC-CH-UA'] = `"Chromium";v="${chromiumMajor}", "Google Chrome";v="${chromiumMajor}", "Not.A/Brand";v="99"`
-  headers['SEC-CH-UA-MOBILE'] = '?0'
-  // Ensure platform header matches UA (curl shows macOS on Mac, Windows on Win, Linux on Linux)
-  const platformMap: Record<string, string> = { darwin: '"macOS"', win32: '"Windows"', linux: '"Linux"' }
-  const expectedPlatform = platformMap[process.platform] || '"Linux"'
-  // Only set if not already correct or contains Electron
-  const currentPlatform =
-    headers['Sec-CH-UA-Platform'] || headers['sec-ch-ua-platform'] || headers['SEC-CH-UA-PLATFORM']
-  if (!currentPlatform || currentPlatform.includes('Electron') || currentPlatform.includes('MinusBrowser')) {
-    headers['Sec-CH-UA-Platform'] = expectedPlatform
+function findHeaderKey(headers: Record<string, string>, name: string): string | undefined {
+  const lower = name.toLowerCase()
+  return Object.keys(headers).find((key) => key.toLowerCase() === lower)
+}
+
+function setHeader(headers: Record<string, string>, name: string, value: string): void {
+  // Chromium can hand us headers with arbitrary casing (e.g. `sec-ch-ua`).
+  // Remove every casing variant first, otherwise the request may carry a
+  // duplicate Electron-branded header alongside our clean one.
+  const lower = name.toLowerCase()
+  for (const key of Object.keys(headers)) {
+    if (key.toLowerCase() === lower) delete headers[key]
   }
-  // Also clean any existing headers that might contain Electron/MinusBrowser in other casing
+  headers[name] = value
+}
+
+function deleteHeader(headers: Record<string, string>, name: string): void {
+  const key = findHeaderKey(headers, name)
+  if (key) delete headers[key]
+}
+
+function applyClientHints(headers: Record<string, string>): void {
+  // Mirror Min's UASwitcher but use stock Chrome 3-brand format
+  // (Chromium + Google Chrome + Not_A Brand). Cloudflare/protected sites
+  // compare Sec-CH-UA against navigator.userAgentData and the UA string.
+  const chromiumMajor = getChromiumMajor()
+  const fullVersion = getChromeVersion()
+  setHeader(headers, 'Sec-CH-UA', getClientHintBrands(chromiumMajor))
+  setHeader(headers, 'Sec-CH-UA-Mobile', '?0')
+  const platformMap: Record<string, string> = { darwin: '"macOS"', win32: '"Windows"', linux: '"Linux"' }
+  setHeader(headers, 'Sec-CH-UA-Platform', platformMap[process.platform] || '"Linux"')
+
+  // Full-version hints are only sent when requested via Accept-CH. Rewrite
+  // them if present so they never leak `Electron` / `MinusBrowser`.
+  if (findHeaderKey(headers, 'sec-ch-ua-full-version-list')) {
+    setHeader(headers, 'Sec-CH-UA-Full-Version-List', getClientHintFullVersionList(fullVersion))
+  }
+  if (findHeaderKey(headers, 'sec-ch-ua-full-version')) {
+    setHeader(headers, 'Sec-CH-UA-Full-Version', fullVersion)
+  }
+
+  // Remove or clean any remaining hint headers that still carry Electron or
+  // app branding (arch, bitness, platform-version, model, wow64, ...).
   for (const key of Object.keys(headers)) {
     const lower = key.toLowerCase()
-    if (lower === 'sec-ch-ua-full-version-list' || lower === 'sec-ch-ua-platform' || lower === 'sec-ch-ua-arch') {
-      const val = headers[key]
-      if (val && (val.includes('Electron') || val.includes('MinusBrowser'))) {
-        delete headers[key]
-      }
+    if (!lower.startsWith('sec-ch-ua-')) continue
+    if (lower === 'sec-ch-ua-mobile' || lower === 'sec-ch-ua-platform') continue
+    if (lower === 'sec-ch-ua-full-version' || lower === 'sec-ch-ua-full-version-list') continue
+    const value = headers[key]
+    if (value && (value.includes('Electron') || value.includes('MinusBrowser'))) {
+      deleteHeader(headers, key)
     }
   }
 }
 
 function enableGoogleUASwitcher(ses: Electron.Session): void {
+  if (configuredSessions.has(ses)) return
+  configuredSessions.add(ses)
   ses.webRequest.onBeforeSendHeaders((details, callback) => {
     if (!hasCustomUserAgent && details.url.includes('accounts.google.com')) {
-      const urlObj = new URL(details.url)
-      if (urlObj.hostname === 'accounts.google.com') {
-        details.requestHeaders['User-Agent'] = getFirefoxUA()
+      try {
+        const urlObj = new URL(details.url)
+        if (urlObj.hostname === 'accounts.google.com') {
+          details.requestHeaders['User-Agent'] = getFirefoxUA()
+        }
+      } catch {
+        // ignore malformed URL
       }
     }
 
     if (!hasCustomUserAgent) {
-      applyClientHints(details.requestHeaders as Record<string, string>)
-      // Defense-in-depth: ensure User-Agent header has no Electron/MinusBrowser and normalized Chrome version
-      const ua = details.requestHeaders['User-Agent'] as string | undefined
-      if (ua && (ua.includes('Electron') || ua.includes('MinusBrowser') || ua.includes(process.versions.chrome))) {
-        details.requestHeaders['User-Agent'] = normalizeChromeVersion(
-          ua
-            .replace(/\s*MinusBrowser\/\S+/g, '')
-            .replace(/\s*Electron\/\S+/g, '')
-            .replace(/\s+/g, ' ')
-            .trim()
-        )
+      const headers = details.requestHeaders as Record<string, string>
+      applyClientHints(headers)
+      // Defense-in-depth: ensure the User-Agent header never carries
+      // Electron/app tokens or the full Chrome version.
+      const uaKey = findHeaderKey(headers, 'user-agent') || 'User-Agent'
+      const ua = headers[uaKey] as string | undefined
+      if (ua && (ua.includes('Electron') || /minusbrowser/i.test(ua) || ua.includes(getChromeVersion()))) {
+        headers[uaKey] = sanitizeUserAgent(ua)
       }
     }
 
@@ -103,20 +157,14 @@ export function setupUserAgent(ses: Electron.Session): void {
 }
 
 export function initializeUserAgent(): void {
-  const defaultUserAgent = app.userAgentFallback
+  const defaultUserAgent = app.userAgentFallback || ''
   let newUserAgent: string
 
   if (process.env.MINUS_CUSTOM_USER_AGENT) {
     newUserAgent = process.env.MINUS_CUSTOM_USER_AGENT
     hasCustomUserAgent = true
   } else {
-    newUserAgent = normalizeChromeVersion(
-      defaultUserAgent
-        .replace(/\s*MinusBrowser\/\S+/g, '')
-        .replace(/\s*Electron\/\S+/g, '')
-        .replace(/\s+/g, ' ')
-        .trim()
-    )
+    newUserAgent = sanitizeUserAgent(defaultUserAgent)
   }
 
   app.userAgentFallback = newUserAgent
