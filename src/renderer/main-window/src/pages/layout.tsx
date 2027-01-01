@@ -113,7 +113,9 @@ const Layout = () => {
           onOpenUserscriptManager={userScript?.onOpenUserscriptManager}
           onTranslatePage={translate?.onTranslatePage}
           onOpenTranslateManager={translate?.onOpenTranslateManager}
-          onOpenSpotlight={(query) => window.api.EMIT('SPOTLIGHT_OPEN', { query, activeTabId: tabId })}
+          onOpenSpotlight={(query) =>
+            window.api.EMIT('SPOTLIGHT_OPEN', { query, activeTabId: tabId, mode: 'location' })
+          }
           isLoading={tabEvent?.loading}
           preventHibernate={tabEvent?.tab?.preventHibernate}
           onTogglePreventHibernate={() => window.api.INVOKE('TOGGLE_PREVENT_HIBERNATE', { id: tabId })}

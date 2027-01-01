@@ -5,6 +5,7 @@ import { subWindowService } from '../service'
 type SpotlightOpenPayload = {
   query?: string
   activeTabId?: string
+  mode?: 'search' | 'location'
 }
 
 export const spotlightInvokeHandlers = {

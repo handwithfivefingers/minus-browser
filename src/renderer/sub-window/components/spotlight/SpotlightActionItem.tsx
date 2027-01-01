@@ -69,6 +69,11 @@ export const SpotlightActionItem = ({ action, active, onMouseEnter }: SpotlightA
           {action.description}
         </div>
       </div>
+      {action.badge && (
+        <span className="shrink-0 rounded-md border border-slate-200 bg-slate-100 px-1.5 py-0.5 text-[10px] font-medium text-slate-500 dark:border-white/8 dark:bg-white/6 dark:text-white/45">
+          {action.badge}
+        </span>
+      )}
       <IconArrowRight
         size={15}
         className={cn(
