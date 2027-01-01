@@ -765,10 +765,13 @@ export class ViewController {
     }
   }
 
-  openSpotlight(payload?: { query?: string }) {
+  openSpotlight(payload?: { query?: string; mode?: 'search' | 'location' }) {
+    const activeTab = this.tabController?.activeTab
+    const isLocation = payload?.mode === 'location'
     subWindowService.open('/spotlight', {
-      query: payload?.query || this.tabController?.activeTab?.url || this.tabController?.activeTab?.title || '',
-      activeTabId: this.tabController?.activeTab?.id,
+      query: payload?.query ?? (isLocation ? activeTab?.url || '' : ''),
+      activeTabId: activeTab?.id,
+      mode: payload?.mode || 'search',
     })
   }
 

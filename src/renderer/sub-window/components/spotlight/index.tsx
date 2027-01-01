@@ -1,8 +1,6 @@
-import Fuse from 'fuse.js'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 
 import { Tab } from '~/renderer/main-window/src/interfaces'
-import { isValidDomainOrIP, navigateOrSearch } from '~/renderer/main-window/src/libs'
 import { consumePayload } from '~/renderer/sub-window/payload-store'
 import { IPC_EMIT_CHANNEL } from '~/shared/constants/ipc'
 import { SUB_WINDOW_EMIT } from '~/shared/constants/ipc/sub-window'
@@ -13,7 +11,19 @@ import { SpotlightFooter } from './SpotlightFooter'
 import { SpotlightHeader } from './SpotlightHeader'
 import { SpotlightResults } from './SpotlightResults'
 import { SpotlightSearchInput } from './SpotlightSearchInput'
-import { isSameHref, navigateCurrentTab, normalizeForDedupe, openInNewTab } from './utils'
+import { SpotlightCommand, buildSpotlightActions } from './actions'
+import { findInlineCompletion } from './autocomplete'
+import { navigateCurrentTab, openInNewTab } from './utils'
+
+/** Zen-style persistent URL bar input: kept until a suggestion is chosen or the page navigates. */
+let rememberedQuery = ''
+let recentSearches: string[] = []
+
+const recordRecentSearch = (term: string) => {
+  const trimmed = term.trim()
+  if (!trimmed) return
+  recentSearches = [trimmed, ...recentSearches.filter((item) => item !== trimmed)].slice(0, 8)
+}
 
 export const SpotlightComponent = () => {
   const [query, setQuery] = useState('')
@@ -22,6 +32,7 @@ export const SpotlightComponent = () => {
   const [activeIndex, setActiveIndex] = useState(0)
   const [visible, setVisible] = useState(false)
   const [activeTabId, setActiveTabId] = useState<string | undefined>()
+  const [suppressAutocompleteFor, setSuppressAutocompleteFor] = useState<string | null>(null)
   const [loading, setLoading] = useState(true)
   const inputRef = useRef<HTMLInputElement>(null)
   const listRef = useRef<HTMLDivElement>(null)
@@ -45,16 +56,33 @@ export const SpotlightComponent = () => {
     }
   }, [])
 
-  const closeSpotlight = () => {
-    setVisible(false)
-    window.api.EMIT(IPC_EMIT_CHANNEL.SPOTLIGHT_CLOSE)
-  }
+  const closeSpotlight = useCallback(
+    (clearInput = false) => {
+      rememberedQuery = clearInput ? '' : query
+      setVisible(false)
+      window.api.EMIT(IPC_EMIT_CHANNEL.SPOTLIGHT_CLOSE)
+    },
+    [query]
+  )
+
+  const activateEngine = useCallback((keyword: string) => {
+    setQuery(`${keyword} `)
+    setActiveIndex(0)
+    keyboardNavRef.current = false
+  }, [])
 
   useEffect(() => {
     const payload = consumePayload<SpotlightProps>()
+    // `location` mode prefills the current URL; `search` mode (Ctrl+K) restores remembered text.
+    const nextQuery = payload
+      ? payload.mode === 'location'
+        ? payload.query || ''
+        : payload.query || rememberedQuery
+      : rememberedQuery
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    setQuery(nextQuery)
     if (payload) {
       // eslint-disable-next-line react-hooks/set-state-in-effect
-      setQuery(payload?.query || '')
       setActiveTabId(payload?.activeTabId)
     }
 
@@ -74,11 +102,13 @@ export const SpotlightComponent = () => {
 
     window.api.LISTENER(SUB_WINDOW_EMIT.PAYLOAD, (payload: any) => {
       if (payload) {
-        setQuery(payload?.query || '')
+        setQuery(payload.mode === 'location' ? payload.query || '' : payload.query || rememberedQuery)
         setActiveTabId(payload?.activeTabId)
       }
     })
+  }, [])
 
+  useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         closeSpotlight()
@@ -87,7 +117,7 @@ export const SpotlightComponent = () => {
 
     document.addEventListener('keydown', handleKeyDown)
     return () => document.removeEventListener('keydown', handleKeyDown)
-  }, [])
+  }, [closeSpotlight])
 
   useEffect(() => {
     if (!visible) return
@@ -95,197 +125,75 @@ export const SpotlightComponent = () => {
     inputRef.current?.select()
   }, [visible])
 
-  const normalizedQuery = query.trim()
-
-  const recentHistory = useMemo(() => history.slice(-300), [history])
-
-  const fuseTabs = useMemo(
-    () =>
-      new Fuse(tabs, {
-        keys: [
-          { name: 'title', weight: 0.6 },
-          { name: 'url', weight: 0.4 },
-        ],
-        threshold: 0.35,
-        distance: 100,
-        minMatchCharLength: 2,
-        includeScore: true,
-      }),
-    [tabs]
-  )
-
-  const fuseHistory = useMemo(
-    () =>
-      new Fuse(recentHistory, {
-        keys: [
-          { name: 'title', weight: 0.6 },
-          { name: 'url', weight: 0.4 },
-        ],
-        threshold: 0.35,
-        distance: 100,
-        minMatchCharLength: 2,
-        includeScore: true,
-      }),
-    [recentHistory]
-  )
-
-  const actions = useMemo<SpotlightAction[]>(() => {
-    const queryText = normalizedQuery.trim().toLowerCase()
-    const hasQuery = queryText.length > 0
-    const activeTab = tabs.find((tab) => tab.id === activeTabId)
-    const items: SpotlightAction[] = []
-    const tabUrls = new Set<string>()
-
-    // Re-entering the current page's URL should reload it, like an omnibox.
-    if (activeTab && hasQuery && isSameHref(activeTab.url, normalizedQuery)) {
-      items.push({
-        id: 'reload:active',
-        kind: 'create',
-        label: `Reload ${activeTab.title || activeTab.url}`,
-        description: 'Reload the current page',
-        score: 1000,
-        onSelect: () => {
-          window.api.EMIT('ON_RELOAD', { id: activeTab.id })
-          closeSpotlight()
-        },
-      })
+  useEffect(() => {
+    if (suppressAutocompleteFor && inputRef.current) {
+      inputRef.current.setSelectionRange(suppressAutocompleteFor.length, suppressAutocompleteFor.length)
     }
+  }, [suppressAutocompleteFor])
 
-    const rawTabResults: Array<{ tab: Tab; fuzzy: number; order: number }> = hasQuery
-      ? fuseTabs
-          .search(queryText)
-          .slice(0, 6)
-          .map((r) => ({ tab: r.item, fuzzy: (r.score ?? 0.5) as number, order: 0 }))
-      : tabs.slice(0, 6).map((tab, order) => ({ tab, fuzzy: 0, order }))
+  const inlineCompletion = findInlineCompletion({
+    query,
+    tabs,
+    history,
+    activeTabId,
+    suppressFor: suppressAutocompleteFor,
+  })
+  const displayQuery = inlineCompletion ? inlineCompletion.text : query
+  const normalizedQuery = displayQuery.trim()
+  const completionStart = inlineCompletion ? displayQuery.length - inlineCompletion.suffix.length : undefined
 
-    for (const { tab, fuzzy, order } of rawTabResults) {
-      const isActive = tab.id === activeTabId
-      const exactUrl = hasQuery && isSameHref(tab.url, normalizedQuery)
-      const exactTitle = hasQuery && (tab.title || '').toLowerCase() === queryText
-      // The active tab with the exact URL is already covered by the reload action.
-      if (isActive && exactUrl) continue
+  const {
+    actions: descriptors,
+    parsed,
+    effectiveQuery,
+  } = buildSpotlightActions({
+    query: displayQuery,
+    typedQuery: query,
+    inlineCompletion,
+    tabs,
+    history,
+    activeTabId,
+    recentSearches,
+  })
 
-      let score: number
-      if (exactUrl || exactTitle) score = 900
-      else if (hasQuery) score = 800 - Math.round(fuzzy * 300)
-      else score = 290 - order * 10 + (isActive ? 5 : 0)
-
-      items.push({
-        id: `tab:${tab.id}`,
-        kind: 'tab',
-        label: tab.title || tab.url || 'New tab',
-        description: tab.url || 'Switch to tab',
-        score,
-        onSelect: () => {
-          window.api.EMIT('OPEN_TAB_BY_ID', { id: tab.id })
-          closeSpotlight()
-        },
-      })
-      tabUrls.add(normalizeForDedupe(tab.url))
+  const runCommand = (command: SpotlightCommand) => {
+    switch (command.type) {
+      case 'reload':
+        window.api.EMIT('ON_RELOAD', { id: command.tabId })
+        closeSpotlight(true)
+        break
+      case 'switchTab':
+        window.api.EMIT('OPEN_TAB_BY_ID', { id: command.tabId })
+        closeSpotlight(true)
+        break
+      case 'activateEngine':
+        activateEngine(command.keyword)
+        break
+      case 'navigateCurrentTab':
+        if (command.searchTerm) recordRecentSearch(command.searchTerm)
+        navigateCurrentTab(command.url, activeTabId, () => closeSpotlight(true))
+        break
+      case 'openInNewTab':
+        if (command.searchTerm) recordRecentSearch(command.searchTerm)
+        openInNewTab(command.url, () => closeSpotlight(true))
+        break
+      case 'createNewTab':
+        openInNewTab('', () => closeSpotlight(true))
+        break
+      case 'noop':
+        break
     }
+  }
 
-    if (hasQuery) {
-      for (const [index, r] of fuseHistory.search(queryText).slice(0, 5).entries()) {
-        const entry = r.item
-        if (tabUrls.has(entry.url)) continue
-        const fuzzy: number = (r.score ?? 0.5) as number
-        const exactUrl = isSameHref(entry.url, normalizedQuery)
-        const score = exactUrl ? 620 : Math.max(290, 540 - Math.round(fuzzy * 250))
-        items.push({
-          id: `history:${entry.id}:${index}`,
-          kind: 'history',
-          label: entry.title || entry.url,
-          description: entry.url,
-          score,
-          onSelect: () => {
-            openInNewTab(entry.url, closeSpotlight)
-          },
-        })
-      }
-    }
-
-    if (hasQuery) {
-      const isDomain = isValidDomainOrIP(normalizedQuery)
-      const gotoUrl = navigateOrSearch(normalizedQuery)
-      const gotoMatchesActive = activeTab && !!gotoUrl && isSameHref(activeTab.url, gotoUrl)
-      const gotoMatchesTab = !!gotoUrl && tabs.some((tab) => isSameHref(tab.url, gotoUrl))
-
-      if (isDomain && gotoUrl && !gotoMatchesActive) {
-        items.push({
-          id: `goto:${normalizedQuery}`,
-          kind: 'create',
-          label: `Go to "${normalizedQuery}"`,
-          description: gotoMatchesTab ? 'Navigate to an address that is already open' : 'Navigate current tab',
-          score: gotoMatchesTab ? 360 : 680,
-          onSelect: () => {
-            navigateCurrentTab(gotoUrl, activeTabId, closeSpotlight)
-          },
-        })
-      }
-
-      if (isDomain && gotoUrl && !gotoMatchesTab) {
-        items.push({
-          id: `open-new-tab:${normalizedQuery}`,
-          kind: 'create',
-          label: `Open "${normalizedQuery}" in a new tab`,
-          description: 'Open the typed address in a fresh tab',
-          score: 480,
-          onSelect: () => {
-            openInNewTab(gotoUrl, closeSpotlight)
-          },
-        })
-      }
-
-      items.push({
-        id: `search:${normalizedQuery}`,
-        kind: 'search',
-        label: `Search for "${normalizedQuery}"`,
-        description: isDomain ? 'Search for this text' : 'Navigate current tab to search results',
-        score: isDomain ? 460 : 500,
-        onSelect: () => {
-          const url = `https://google.com/search?q=${encodeURIComponent(normalizedQuery)}`
-          navigateCurrentTab(url, activeTabId, closeSpotlight)
-        },
-      })
-
-      if (!isDomain) {
-        items.push({
-          id: `search-new-tab:${normalizedQuery}`,
-          kind: 'create',
-          label: `Search "${normalizedQuery}" in a new tab`,
-          description: 'Open search results in a fresh tab',
-          score: 440,
-          onSelect: () => {
-            openInNewTab(`https://google.com/search?q=${encodeURIComponent(normalizedQuery)}`, closeSpotlight)
-          },
-        })
-      }
-
-      items.push({
-        id: 'create:new-tab',
-        kind: 'create',
-        label: 'Create new tab',
-        description: 'Open a blank tab',
-        score: 420,
-        onSelect: () => {
-          openInNewTab('', closeSpotlight)
-        },
-      })
-    } else {
-      items.push({
-        id: 'create:new-tab',
-        kind: 'create',
-        label: 'Create new tab',
-        description: 'Open a fresh tab',
-        score: 200,
-        onSelect: () => {
-          openInNewTab('', closeSpotlight)
-        },
-      })
-    }
-
-    return items.sort((a, b) => b.score - a.score)
-  }, [normalizedQuery, tabs, history, recentHistory, activeTabId])
+  const actions: SpotlightAction[] = descriptors.map((descriptor) => ({
+    id: descriptor.id,
+    kind: descriptor.kind,
+    label: descriptor.label,
+    description: descriptor.description,
+    badge: descriptor.badge,
+    score: descriptor.score,
+    onSelect: () => runCommand(descriptor.command),
+  }))
 
   useEffect(() => {
     if (activeIndex >= actions.length) {
@@ -297,22 +205,20 @@ export const SpotlightComponent = () => {
   useEffect(() => {
     if (listRef.current && actions[activeIndex]) {
       const item = listRef.current.children[activeIndex] as HTMLElement | undefined
-      item?.scrollIntoView({ block: 'nearest' })
+      item?.scrollIntoView?.({ block: 'nearest' })
     }
   }, [activeIndex, actions.length])
 
   const onSubmit = () => {
-    if (actions[activeIndex]) {
-      actions[activeIndex].onSelect()
-      return
-    }
-    if (normalizedQuery) {
-      const url = navigateOrSearch(normalizedQuery)
-      navigateCurrentTab(url as string, activeTabId, closeSpotlight)
-    } else {
-      window.api.INVOKE<{ id: string }>('CREATE_TAB')
-    }
-    closeSpotlight()
+    const action = actions[activeIndex] || actions[0]
+    if (action) action.onSelect()
+    else closeSpotlight()
+  }
+
+  const moveSelection = (delta: number) => {
+    if (actions.length === 0) return
+    keyboardNavRef.current = true
+    setActiveIndex((current) => (current + delta + actions.length) % actions.length)
   }
 
   if (!visible) return null
@@ -327,33 +233,50 @@ export const SpotlightComponent = () => {
     >
       <div
         className="fixed inset-0 bg-slate-950/60 backdrop-blur-md dark:bg-slate-950/60"
-        onClick={closeSpotlight}
+        onClick={() => closeSpotlight()}
         aria-hidden
       />
 
       <div className="animate-slide-down relative mx-4 w-full max-w-2xl">
         <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-[0_0_0_1px_rgba(0,0,0,0.06),0_40px_80px_rgba(0,0,0,0.1)] backdrop-blur-xl dark:border-white/8 dark:bg-slate-950/95 dark:shadow-[0_0_0_1px_rgba(255,255,255,0.05),0_40px_80px_rgba(0,0,0,0.6)]">
-          <SpotlightHeader tabCount={tabs.length} onClose={closeSpotlight} />
+          <SpotlightHeader tabCount={tabs.length} onClose={() => closeSpotlight()} />
 
           <SpotlightSearchInput
-            value={query}
+            value={displayQuery}
             inputRef={inputRef}
             hasActions={actions.length > 0}
+            engineName={parsed.isSiteSearch || parsed.activationEngine ? parsed.engine.name : undefined}
+            activationEngineName={parsed.activationEngine?.name}
+            effectiveQuery={effectiveQuery}
+            completionStart={completionStart}
             onChange={(value) => {
               setQuery(value)
+              setSuppressAutocompleteFor(null)
               setActiveIndex(0)
               keyboardNavRef.current = false
             }}
-            onArrowDown={() => {
-              keyboardNavRef.current = true
-              setActiveIndex((current) => (current + 1) % actions.length)
+            onArrowDown={() => moveSelection(1)}
+            onArrowUp={() => moveSelection(-1)}
+            onTab={() => {
+              if (inlineCompletion) {
+                setQuery(inlineCompletion.text)
+                setSuppressAutocompleteFor(inlineCompletion.text)
+                setActiveIndex(0)
+                return
+              }
+              if (parsed.activationAlias) {
+                activateEngine(parsed.activationAlias)
+                return
+              }
+              moveSelection(1)
             }}
-            onArrowUp={() => {
-              keyboardNavRef.current = true
-              setActiveIndex((current) => (current - 1 + actions.length) % actions.length)
+            onShiftTab={() => moveSelection(-1)}
+            onSpace={() => {
+              if (parsed.activationAlias) activateEngine(parsed.activationAlias)
             }}
+            onDismissCompletion={() => setSuppressAutocompleteFor(query.trim())}
             onSubmit={onSubmit}
-            onClose={closeSpotlight}
+            onClose={() => closeSpotlight()}
           />
 
           <SpotlightResults

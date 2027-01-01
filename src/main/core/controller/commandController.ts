@@ -116,7 +116,7 @@ export class CommandController {
     if (subWindowService.isOpen) {
       this.viewController.closeSpotlight()
     } else {
-      this.viewController.openSpotlight()
+      this.viewController.openSpotlight({ mode: 'search' })
     }
   }
 

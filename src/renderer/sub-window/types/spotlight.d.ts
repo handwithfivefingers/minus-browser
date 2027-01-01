@@ -10,38 +10,21 @@ export interface IHistoryEntry {
 export interface SpotlightProps {
   query: string
   activeTabId?: string
+  /** `search` = Ctrl+K search mode; `location` = address-bar / Ctrl+L URL mode. */
+  mode?: 'search' | 'location'
+}
+
+interface SpotlightActionBase {
+  id: string
+  label: string
+  description: string
+  badge?: string
+  onSelect: () => void
+  score: number
 }
 
 export type SpotlightAction =
-  | {
-      id: string
-      kind: 'tab'
-      label: string
-      description: string
-      onSelect: () => void
-      score: number
-    }
-  | {
-      id: string
-      kind: 'history'
-      label: string
-      description: string
-      onSelect: () => void
-      score: number
-    }
-  | {
-      id: string
-      kind: 'search'
-      label: string
-      description: string
-      onSelect: () => void
-      score: number
-    }
-  | {
-      id: string
-      kind: 'create'
-      label: string
-      description: string
-      onSelect: () => void
-      score: number
-    }
+  | (SpotlightActionBase & { kind: 'tab' })
+  | (SpotlightActionBase & { kind: 'history' })
+  | (SpotlightActionBase & { kind: 'search' })
+  | (SpotlightActionBase & { kind: 'create' })
