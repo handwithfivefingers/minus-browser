@@ -10,9 +10,13 @@ describe('external protocol service', () => {
     vi.clearAllMocks()
   })
 
-  it('hands anc:// URLs to the OS via shell.openExternal', () => {
+  it('hands any custom protocol URL to the OS via shell.openExternal', () => {
     expect(openExternalProtocol('anc://callback?code=123')).toBe(true)
     expect(shell.openExternal).toHaveBeenCalledWith('anc://callback?code=123')
+    expect(openExternalProtocol('com.vendor.app://oauth?token=abc')).toBe(true)
+    expect(shell.openExternal).toHaveBeenCalledWith('com.vendor.app://oauth?token=abc')
+    expect(openExternalProtocol('web+auth://login?state=xyz')).toBe(true)
+    expect(shell.openExternal).toHaveBeenCalledWith('web+auth://login?state=xyz')
   })
 
   it('does not forward http(s) or dangerous schemes to the OS', () => {

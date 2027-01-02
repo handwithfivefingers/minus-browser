@@ -3,10 +3,15 @@ import { describe, expect, it } from 'vitest'
 import { isExternalProtocolUrl } from '../externalProtocol'
 
 describe('isExternalProtocolUrl', () => {
-  it('accepts third-party app custom protocols such as anc://', () => {
+  it('accepts any dynamic custom protocol, not a fixed allowlist', () => {
     expect(isExternalProtocolUrl('anc://xxxxxx')).toBe(true)
     expect(isExternalProtocolUrl('anc://callback?code=abc&state=123')).toBe(true)
     expect(isExternalProtocolUrl('myapp://auth/callback')).toBe(true)
+    expect(isExternalProtocolUrl('com.vendor.app://oauth/callback?code=1')).toBe(true)
+    expect(isExternalProtocolUrl('web+auth://login?token=abc')).toBe(true)
+    expect(isExternalProtocolUrl('x-app+q1://open/path')).toBe(true)
+    expect(isExternalProtocolUrl('CustomScheme://host')).toBe(true)
+    expect(isExternalProtocolUrl('someapp:callback')).toBe(true)
   })
 
   it('accepts common OS-handled schemes', () => {

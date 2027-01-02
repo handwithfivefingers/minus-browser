@@ -10,8 +10,9 @@ const DEDUPE_MS = 1500
 const recentOpens = new Map<string, number>()
 
 /**
- * Hands an external protocol URL (e.g. `anc://...`, `mailto:`) to the OS so
- * the registered third-party application is triggered.
+ * Hands any external protocol URL (e.g. `myapp://...`, `com.vendor.app://...`,
+ * `mailto:`) to the OS so the dynamically registered third-party application
+ * is triggered.
  */
 export function openExternalProtocol(rawUrl: string): boolean {
   if (!isExternalProtocolUrl(rawUrl)) return false
@@ -32,9 +33,10 @@ export function openExternalProtocol(rawUrl: string): boolean {
 
 /**
  * Installs navigation interception for external protocols on a webContents.
- * Used for tabs, OAuth popups and any other page so redirecting to a custom
- * scheme (e.g. `anc://callback`) launches the third-party app instead of
- * ending on an ERR_UNKNOWN_URL_SCHEME error page.
+ * Used for tabs, OAuth popups and any other page so redirecting to any custom
+ * scheme (e.g. `myapp://callback`, `com.vendor.app://auth`) launches the
+ * OS-registered third-party app instead of ending on an
+ * ERR_UNKNOWN_URL_SCHEME error page.
  */
 export function installExternalProtocolHandlers(wc: Electron.WebContents): void {
   if (!wc) return

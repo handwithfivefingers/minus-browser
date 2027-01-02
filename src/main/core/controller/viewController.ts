@@ -1335,8 +1335,8 @@ export class ViewController {
   private wirePopupHandler(tab: Tab) {
     tab.onWindowOpen = (request) => this.handleWindowOpen(tab, request)
     // Popups (OAuth2/OIDC sign-in windows, etc.) also need safe window.open
-    // handling so a nested popup shares the logged-in browser session and an
-    // external protocol callback (e.g. anc://...) reaches the OS.
+    // handling so a nested popup shares the logged-in browser session and any
+    // dynamic external protocol callback reaches the OS.
     tab.webContents.on('did-create-window', (createdWindow) => {
       const wc = createdWindow?.webContents
       if (!wc) return
@@ -1393,7 +1393,7 @@ export class ViewController {
    *  flow, mirroring Chrome behavior. */
   private handleWindowOpen(tab: Tab, request: WindowOpenRequest): WindowOpenResolution {
     if (!tab || !request?.url) return { action: 'deny' }
-    // Third-party app callbacks such as `anc://...` must be handed to the OS.
+    // Any custom protocol callback (not just a fixed scheme) goes to the OS.
     if (isExternalProtocolUrl(request.url)) {
       openExternalProtocol(request.url)
       return { action: 'deny' }

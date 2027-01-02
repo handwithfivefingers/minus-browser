@@ -15,9 +15,11 @@ const BLOCKED_PROTOCOLS = new Set([
 ])
 
 /**
- * Returns true when a URL uses an external protocol (for example
- * `anc://callback?code=...`, `mailto:`, `tel:`) that has to be handed off to
- * the operating system via `shell.openExternal`.
+ * Returns true for any URL using an external/custom protocol (for example
+ * `myapp://callback?code=...`, `com.vendor.app://auth`, `mailto:`, `tel:`)
+ * that has to be handed off to the operating system via `shell.openExternal`.
+ * No protocol allowlist is hardcoded: only browser-internal/dangerous schemes
+ * and http/https are excluded, so any OS-registered scheme works dynamically.
  */
 export function isExternalProtocolUrl(rawUrl: string): boolean {
   if (!rawUrl || typeof rawUrl !== 'string') return false

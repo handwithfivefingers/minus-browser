@@ -42,8 +42,8 @@ if (process.platform === 'win32') {
 Menu.setApplicationMenu(null)
 
 // Tabs, OAuth popups and any other webContents in the app: hand custom
-// protocol navigations (e.g. `anc://callback`) to the OS so the registered
-// third-party application is triggered instead of failing with
+// protocol navigations (any OS-registered scheme, dynamically) to the OS so
+// the third-party application is triggered instead of failing with
 // ERR_UNKNOWN_URL_SCHEME.
 app.on('web-contents-created', (_event, contents) => {
   installExternalProtocolHandlers(contents)

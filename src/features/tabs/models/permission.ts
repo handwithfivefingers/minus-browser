@@ -60,8 +60,8 @@ export class TabPermission {
     if (!webContents) return
     webContents.setWindowOpenHandler(({ url, frameName, disposition, features }) => {
       try {
-        // Hand custom protocol URLs (e.g. `anc://...`) to the OS so the
-        // registered third-party app is triggered.
+        // Hand any dynamic custom protocol URL to the OS so its registered
+        // third-party app is triggered (no fixed scheme list).
         if (isExternalProtocolUrl(url)) {
           openExternalProtocol(url)
           return { action: 'deny' }
